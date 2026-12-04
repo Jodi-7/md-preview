@@ -397,12 +397,13 @@ export default function App() {
       }
 
       if (preferredId && openedIds.includes(preferredId)) setActiveId(preferredId)
-      if (failed.length > 0) setRestoreCandidates(failed)
 
       const snapshotCount = items.filter(
         (item) => item.kind === 'snapshot' && openedIds.includes(`${item.rootName}::${item.path}`),
       ).length
       if (snapshotCount > 0) setToast(`已恢复 ${snapshotCount} 篇快照文档（不支持自动刷新与保存）`)
+
+      return failed
     },
     [openTab],
   )
@@ -414,8 +415,8 @@ export default function App() {
     const granted: StoredTab[] = []
     const denied: StoredTab[] = []
     for (const item of items) {
-      if (item.kind === 'demo' || item.kind === 'snapshot') {
-        // 示例与快照不需要授权，直接恢复
+      if (item.kind === 'demo' || item.kind === 'snapshot' || item.kind === 'path') {
+        // 示例与快照不需要授权；桌面版按绝对路径恢复，同样不需要授权
         granted.push(item)
         continue
       }
@@ -423,10 +424,18 @@ export default function App() {
       else denied.push(item)
     }
 
-    if (granted.length > 0) await restoreTabs(granted, null)
-    if (denied.length > 0) {
-      setRestoreCandidates(denied)
-      setToast('还有文档没有拿到授权，可以再点一次「恢复」')
+    // 桌面版路径来源在这里重试；仍然失败说明文件已被移动或删除，而不是没有授权
+    const failed = granted.length > 0 ? await restoreTabs(granted, null) : []
+    const remaining = [...denied, ...failed]
+    if (remaining.length === 0) return
+    setRestoreCandidates(remaining)
+
+    if (denied.length > 0 && failed.length > 0) {
+      setToast(`${failed.length} 个文件无法读取，另有 ${denied.length} 个文档没有拿到授权`)
+    } else if (denied.length > 0) {
+      setToast('还有文档没有拿到授权，请在浏览器站点设置中允许文件访问后重试')
+    } else {
+      setToast(`${failed.length} 个文件无法读取（可能已被移动或删除）`)
     }
   }, [restoreCandidates, restoreTabs])
 
@@ -439,7 +448,8 @@ export default function App() {
     restorePromise.current = (async () => {
       const stored = await loadSession()
       if (!stored || stored.tabs.length === 0) return
-      await restoreTabs(stored.tabs, stored.activeId)
+      const failed = await restoreTabs(stored.tabs, stored.activeId)
+      if (failed.length > 0) setRestoreCandidates(failed)
     })()
   }, [restoreTabs])
 
@@ -843,6 +853,18 @@ export default function App() {
 
   const openPaths = useMemo(() => new Set(tabs.map((item) => item.path)), [tabs])
 
+  // 桌面版按路径恢复失败说明文件不在了；只有网页句柄才需要“重新授权”
+  const restoreNeedsPermission = restoreCandidates.some(
+    (item) => item.kind === 'dir' || item.kind === 'file',
+  )
+  const restoreHasMissingPath = restoreCandidates.some((item) => item.kind === 'path')
+  const restoreText =
+    restoreNeedsPermission && restoreHasMissingPath
+      ? `上次打开的 ${restoreCandidates.length} 个文档未能恢复（部分文件可能已被移动或删除）`
+      : restoreNeedsPermission
+        ? `上次打开的 ${restoreCandidates.length} 个文档需要重新授权才能读取`
+        : `上次打开的 ${restoreCandidates.length} 个文档无法读取（文件可能已被移动或删除）`
+
   const preview = activeTab ? (
     <DocumentView
       html={activeTab.html}
@@ -981,11 +1003,9 @@ export default function App() {
 
         {restoreCandidates.length > 0 && (
           <div className="restore-bar">
-            <span>
-              上次打开的 {restoreCandidates.length} 个文档需要重新授权才能读取
-            </span>
+            <span>{restoreText}</span>
             <button type="button" className="btn btn-primary btn-xs" onClick={() => void resumeRestore()}>
-              恢复
+              {restoreNeedsPermission ? '恢复' : '重试'}
             </button>
             <button type="button" className="btn btn-xs" onClick={() => setRestoreCandidates([])}>
               忽略
