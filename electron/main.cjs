@@ -43,6 +43,8 @@ function createWindow() {
     minHeight: 520,
     backgroundColor: '#f5f6f9',
     title: 'Markdown 预览器',
+    // 与界面 .brand-mark 同款图标；打包后 electron/ 整个目录会被复制进 resources/app
+    icon: path.join(__dirname, 'icon.ico'),
     autoHideMenuBar: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
