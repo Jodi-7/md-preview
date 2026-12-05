@@ -16,6 +16,7 @@
     "desktop:dev": "electron .",
     "dist": "pnpm build && node scripts/package-desktop.mjs",
     "install:local": "node scripts/install-local.mjs",
+    "install:system": "node scripts/install-system.mjs",
     "scan": "node tools/scan-secrets.mjs"
   },
   "dependencies": {

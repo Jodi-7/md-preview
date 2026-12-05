@@ -13,7 +13,8 @@ pnpm typecheck      # 仅类型检查
 pnpm test           # vitest 单元测试（tests/，纯函数：搜索/分块/同步/路径/粘贴图片）
 pnpm desktop        # pnpm build && electron .（加载 dist/ 产物）
 pnpm dist           # 打包桌面版到 release/MarkdownPreview/（不用 electron-builder，见 scripts/package-desktop.mjs）
-pnpm install:local  # 打包并安装到 %LOCALAPPDATA%\MarkdownPreview，更新快捷方式并重启
+pnpm install:system # 首选：提权覆盖 D:\Application\MarkdownPreview，更新快捷方式并重启
+pnpm install:local  # 兜底：安装到 %LOCALAPPDATA%\MarkdownPreview，更新快捷方式并重启
 pnpm scan           # tools/scan-secrets.mjs，开源前敏感信息扫描
 node tools/shot.mjs <url> out.png <w> <h> "<js表达式>"   # CDP 截图 + DOM 断言 + 控制台错误收集
 ```
@@ -26,14 +27,17 @@ node tools/shot.mjs <url> out.png <w> <h> "<js表达式>"   # CDP 截图 + DOM �
 
 ```bash
 pnpm build
-pnpm install:local        # 等价于 node scripts/install-local.mjs
+pnpm install:system       # 首选：提权覆盖 D:\Application\MarkdownPreview（会弹 UAC）
+# 如果 UAC 被拒绝或 D:\Application 不可用：
+pnpm install:local        # 兜底：%LOCALAPPDATA%\MarkdownPreview
 ```
 
-- 安装目标固定为 `%LOCALAPPDATA%\MarkdownPreview`，桌面快捷方式会同步更新。
-- **不要**写 `D:\Application\MarkdownPreview`：该目录 ACL 仅管理员可写，覆盖会失败。
-- 安装脚本会关闭**所有** `MarkdownPreview` 进程（包括 `D:\Application` 的旧版，否则旧实例会占住单实例锁），然后重启最新版；如果用户可能有未保存内容，先提醒保存，但仍要在本次更新结束前完成安装。
-- 安装后确认 `%LOCALAPPDATA%\MarkdownPreview\resources\app\dist\assets\index-*.js` 是本次构建产物，并确认应用已启动。
-- 调试脚本 spawn Electron 前要删除 `ELECTRON_RUN_AS_NODE`；`install-local.mjs` 已处理这一点。
+- 首选安装位置是 `D:\Application\MarkdownPreview`；用户明确要求直接覆盖该目录。
+- `install:system` 会调用 `scripts/install-system.ps1`，备份旧 `resources/app` 后覆盖，并更新桌面快捷方式；需要用户点一次 UAC。
+- 提权被拒绝或目标目录不可用时，退回 `install:local`，并在最终回复里说明实际安装位置。
+- 两个安装脚本都会关闭**所有** `MarkdownPreview` 进程（包括旧实例，否则单实例锁会让新版启动后被顶掉），然后重启最新版；如果用户可能有未保存内容，先提醒保存，但仍要在本次更新结束前完成安装。
+- 安装后确认 `resources\app\dist\assets\index-*.js` 是本次构建产物，并确认应用已启动。
+- 调试脚本 spawn Electron 前要删除 `ELECTRON_RUN_AS_NODE`；两个安装脚本都已处理这一点。
 
 ## 必读文档
 
