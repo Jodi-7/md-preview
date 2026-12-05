@@ -20,7 +20,9 @@ import {
   type FsDirHandle,
   type FsFileHandle,
 } from './lib/files'
-import { countWords, renderMarkdown } from './lib/markdown'
+import { countWords, renderMarkdown, slugify } from './lib/markdown'
+import { hrefAnchor, resolveDocHref } from './lib/links'
+import { tabId, pickRestoredActiveId } from './lib/tabs'
 import { loadPrefs, savePrefs, type Prefs } from './lib/prefs'
 import {
   ensureReadPermission,
@@ -31,6 +33,13 @@ import {
   type StoredTab,
 } from './lib/session'
 import { desktopBridge, libraryFromDesktop } from './lib/desktop'
+import {
+  imageExtension,
+  imageMarkdown,
+  insertImageMarkdown,
+  normalizeNewlines,
+  pastedImageFileName,
+} from './lib/assets'
 import { scrollPreviewToLine } from './lib/scrollSync'
 import { useScrollSync } from './lib/useScrollSync'
 import { FileTree, type SearchMode } from './components/FileTree'
@@ -46,6 +55,8 @@ type SidebarTab = 'files' | 'outline'
 
 const FONT_SCALE: Record<FontSize, number> = { sm: 0.92, md: 1, lg: 1.13 }
 const WATCH_INTERVAL = 900
+/** 粘贴图片的大小上限：超过这个体积写盘和预览都会明显变卡 */
+const MAX_PASTE_IMAGE_BYTES = 20 * 1024 * 1024
 
 type PickerWindow = Window & {
   showDirectoryPicker?: (options?: { mode?: 'read' | 'readwrite' }) => Promise<FsDirHandle>
@@ -88,19 +99,35 @@ export default function App() {
   const mirrorRef = useRef<HTMLDivElement>(null)
 
   const tabsRef = useRef<Tab[]>([])
+  /** 与 tabs 同步的 id 列表：关闭/恢复时要在 React 提交前就拿到最新集合 */
+  const tabIdsRef = useRef<string[]>([])
   const activeIdRef = useRef<string | null>(null)
   const librariesRef = useRef<Library[]>([])
   const scrollMap = useRef(new Map<string, number>())
   const watchBusy = useRef(false)
   const pendingFocus = useRef<string | null>(null)
-  const pendingJump = useRef<{ id: string; line: number } | null>(null)
+  const pendingJump = useRef<{ id: string; line?: number; anchor?: string } | null>(null)
   const searchSeq = useRef(0)
-  const editTimer = useRef<number | undefined>(undefined)
+  /**
+   * 前台意图序号：每次用户主动打开/切换文档就自增。
+   * 异步读文件期间用户又开了别的文档时，只有序号仍是最新的请求才能改 activeId。
+   */
+  const focusSeq = useRef(0)
+  /**
+   * 同步记录「谁该在前台」。ref 不依赖 React 提交时机，
+   * 会话恢复结束时会用它判断用户是否已经自己选过文档。
+   */
+  const activeIntentRef = useRef<string | null>(null)
+  /** 超大会话快照只提示一次，避免每次自动保存都弹 toast */
+  const oversizeNotified = useRef(false)
+  /** 每个标签各自的渲染防抖计时器：后台标签的待渲染不能被前台编辑取消 */
+  const editTimers = useRef(new Map<string, number>())
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     tabsRef.current = tabs
+    tabIdsRef.current = tabs.map((item) => item.id)
   }, [tabs])
 
   useEffect(() => {
@@ -120,43 +147,86 @@ export default function App() {
 
   const activeTab = useMemo(() => tabs.find((item) => item.id === activeId) ?? null, [tabs, activeId])
 
+  // 兜底：activeId 绝不能指向已经关闭的标签，否则内容区会空白。
+  // 正常路径（打开/关闭/恢复）都会同步维护，这里只处理遗漏的边界情况。
+  useEffect(() => {
+    if (!activeId) return
+    if (tabs.some((item) => item.id === activeId)) return
+    const fallback = tabs[tabs.length - 1]?.id ?? null
+    activeIntentRef.current = fallback
+    activeIdRef.current = fallback
+    setActiveId(fallback)
+  }, [tabs, activeId])
+
   /* ---------------- 打开文档 ---------------- */
 
-  const openTab = useCallback(async (lib: Library, path: string, name: string): Promise<string | null> => {
-    const id = `${lib.rootName}::${path}`
-    if (tabsRef.current.some((item) => item.id === id)) {
-      setActiveId(id)
-      return id
-    }
-
-    setLoading(true)
-    try {
-      const text = await lib.readDoc(path)
-      const stat = lib.stat ? await lib.stat(path) : null
-      const next: Tab = {
-        id,
-        path,
-        name,
-        rootName: lib.rootName,
-        lib,
-        text,
-        savedText: text,
-        html: renderMarkdown(text),
-        mtime: stat?.mtime ?? Date.now(),
-        source: lib.origin,
-        read: () => lib.readDoc(path),
-        stat: lib.stat ? () => lib.stat!(path) : undefined,
-        write: lib.writeDoc ? (value: string) => lib.writeDoc!(path, value) : undefined,
+  const openTab = useCallback(
+    async (
+      lib: Library,
+      path: string,
+      name: string,
+      options?: { activate?: boolean },
+    ): Promise<string | null> => {
+      const activate = options?.activate !== false
+      // 序号在 await 之前取：读文件期间用户又开了别的文档时，这次结果不能抢前台
+      const seq = activate ? ++focusSeq.current : focusSeq.current
+      const id = tabId(lib, path)
+      const focus = () => {
+        if (!activate || focusSeq.current !== seq) return
+        activeIntentRef.current = id
+        activeIdRef.current = id
+        // 侧栏跟随当前文档：否则恢复/切换标签后可能还停在上一个库
+        setLibrary(lib)
+        setActiveId(id)
       }
-      setTabs((prev) => (prev.some((item) => item.id === id) ? prev : [...prev, next]))
-      setActiveId(id)
-      return id
-    } catch (error) {
-      setToast(`打开失败：${messageOf(error)}`)
-      return null
-    } finally {
-      setLoading(false)
-    }
+
+      if (tabIdsRef.current.includes(id)) {
+        focus()
+        return id
+      }
+
+      setLoading(true)
+      try {
+        const text = await lib.readDoc(path)
+        const stat = lib.stat ? await lib.stat(path) : null
+        const next: Tab = {
+          id,
+          path,
+          name,
+          rootName: lib.rootName,
+          lib,
+          text,
+          savedText: text,
+          html: renderMarkdown(text),
+          mtime: stat?.mtime ?? Date.now(),
+          source: lib.origin,
+          read: () => lib.readDoc(path),
+          stat: lib.stat ? () => lib.stat!(path) : undefined,
+          write: lib.writeDoc ? (value: string) => lib.writeDoc!(path, value) : undefined,
+        }
+        // id 先同步进 ref，避免同一批里的并发打开重复入栈
+        if (!tabIdsRef.current.includes(id)) tabIdsRef.current = [...tabIdsRef.current, id]
+        setTabs((prev) => (prev.some((item) => item.id === id) ? prev : [...prev, next]))
+        focus()
+        return id
+      } catch (error) {
+        setToast(`打开失败：${messageOf(error)}`)
+        return null
+      } finally {
+        setLoading(false)
+      }
+    },
+    [],
+  )
+
+  /** 用户主动切换前台标签（点标签、大纲、搜索命中） */
+  const selectTab = useCallback((id: string) => {
+    focusSeq.current += 1
+    activeIntentRef.current = id
+    activeIdRef.current = id
+    const target = tabsRef.current.find((item) => item.id === id)
+    if (target) setLibrary(target.lib)
+    setActiveId(id)
   }, [])
 
   const adoptLibrary = useCallback(
@@ -321,19 +391,32 @@ export default function App() {
   /* ---------------- 标签页 ---------------- */
 
   const closeTab = useCallback((id: string) => {
-    setTabs((prev) => {
-      const index = prev.findIndex((item) => item.id === id)
-      const next = prev.filter((item) => item.id !== id)
-      if (activeIdRef.current === id) {
-        const target = next[Math.min(index, next.length - 1)]
-        setActiveId(target ? target.id : null)
-      }
-      return next
-    })
+    const ids = tabIdsRef.current
+    const index = ids.indexOf(id)
+    if (index < 0) return
+
+    // 先同步更新 id 列表：连点关闭时不会基于旧列表算出错误的邻接标签
+    const nextIds = ids.filter((item) => item !== id)
+    tabIdsRef.current = nextIds
+    setTabs((prev) => prev.filter((item) => item.id !== id))
     scrollMap.current.delete(id)
+
+    if (activeIdRef.current !== id) return
+
+    focusSeq.current += 1
+    const targetId = nextIds[Math.min(index, nextIds.length - 1)] ?? null
+    activeIntentRef.current = targetId
+    activeIdRef.current = targetId
+    const target = tabsRef.current.find((item) => item.id === targetId)
+    if (target) setLibrary(target.lib)
+    setActiveId(targetId)
   }, [])
 
   const closeAll = useCallback(() => {
+    focusSeq.current += 1
+    tabIdsRef.current = []
+    activeIntentRef.current = null
+    activeIdRef.current = null
     setTabs([])
     setActiveId(null)
     scrollMap.current.clear()
@@ -342,6 +425,8 @@ export default function App() {
   const closeOthers = useCallback(() => {
     const current = activeIdRef.current
     if (!current) return
+    focusSeq.current += 1
+    tabIdsRef.current = [current]
     setTabs((prev) => prev.filter((item) => item.id === current))
     for (const key of [...scrollMap.current.keys()]) {
       if (key !== current) scrollMap.current.delete(key)
@@ -352,15 +437,28 @@ export default function App() {
 
   const restoreTabs = useCallback(
     async (items: StoredTab[], preferredId: string | null) => {
+      // 快照没有 text 说明当初内容超过上限、没有写进会话；恢复成空标签只会白屏，直接跳过
+      const missingSnapshots = items.filter(
+        (item) => item.kind === 'snapshot' && typeof item.text !== 'string',
+      )
+      const restorable = items.filter(
+        (item) => item.kind !== 'snapshot' || typeof item.text === 'string',
+      )
+
       const groups = new Map<string, StoredTab[]>()
-      for (const item of items) {
-        const key = `${item.kind}:${item.rootName}`
+      for (const item of restorable) {
+        // path 来源用绝对路径区分同名目录，避免两个 docs/ 被并成一组
+        const key =
+          item.kind === 'path'
+            ? `path:${item.isDir ? 'dir' : 'file'}:${item.target ?? ''}`
+            : `${item.kind}:${item.rootName}`
         const list = groups.get(key) ?? []
         list.push(item)
         groups.set(key, list)
       }
 
       const openedIds: string[] = []
+      const openedLibs = new Map<string, Library>()
       const failed: StoredTab[] = []
 
       for (const list of groups.values()) {
@@ -381,14 +479,15 @@ export default function App() {
                     : await libraryFromFileHandle(head.handle as FsFileHandle)
 
           librariesRef.current.push(lib)
-          setLibrary(lib)
 
           for (const item of list) {
             const doc = lib.docs.find((entry) => entry.path === item.path)
             if (!doc) continue
-            await openTab(lib, doc.path, doc.name)
-            const id = `${lib.rootName}::${doc.path}`
+            // 恢复过程不逐个抢前台，最后统一决定，避免最后一个恢复的标签顶掉用户的选择
+            await openTab(lib, doc.path, doc.name, { activate: false })
+            const id = tabId(lib, doc.path)
             openedIds.push(id)
+            openedLibs.set(id, lib)
             if (item.scrollTop) scrollMap.current.set(id, item.scrollTop)
           }
         } catch {
@@ -396,12 +495,28 @@ export default function App() {
         }
       }
 
-      if (preferredId && openedIds.includes(preferredId)) setActiveId(preferredId)
+      // 恢复只在「还没有人占前台」时选标签：
+      // 用户在恢复前/恢复中打开的文件优先，绝不能被历史会话顶掉。
+      // 用户还可能在恢复途中就关掉了某个历史标签，这里只从仍然存在的标签里选。
+      if (activeIntentRef.current === null) {
+        const targetId = pickRestoredActiveId(openedIds, tabIdsRef.current, preferredId)
+        if (targetId) {
+          const targetLib = openedLibs.get(targetId)
+          if (targetLib) setLibrary(targetLib)
+          activeIntentRef.current = targetId
+          activeIdRef.current = targetId
+          setActiveId(targetId)
+        }
+      }
 
-      const snapshotCount = items.filter(
+      const snapshotCount = restorable.filter(
         (item) => item.kind === 'snapshot' && openedIds.includes(`${item.rootName}::${item.path}`),
       ).length
-      if (snapshotCount > 0) setToast(`已恢复 ${snapshotCount} 篇快照文档（不支持自动刷新与保存）`)
+      if (missingSnapshots.length > 0) {
+        setToast(`有 ${missingSnapshots.length} 篇拖拽文档内容过大，未随会话恢复`)
+      } else if (snapshotCount > 0) {
+        setToast(`已恢复 ${snapshotCount} 篇快照文档（不支持自动刷新与保存）`)
+      }
 
       return failed
     },
@@ -441,11 +556,10 @@ export default function App() {
 
   // 只在首次挂载时恢复一次
   const restoredRef = useRef(false)
-  const restorePromise = useRef<Promise<void> | null>(null)
   useEffect(() => {
     if (restoredRef.current) return
     restoredRef.current = true
-    restorePromise.current = (async () => {
+    void (async () => {
       const stored = await loadSession()
       if (!stored || stored.tabs.length === 0) return
       const failed = await restoreTabs(stored.tabs, stored.activeId)
@@ -459,13 +573,14 @@ export default function App() {
     if (!target) return
     if (!tabs.some((item) => item.id === target)) return
     pendingFocus.current = null
-    setActiveId(target)
-  }, [tabs])
+    selectTab(target)
+  }, [tabs, selectTab])
 
   // 标签或当前文档变化后，把会话写回 IndexedDB
   const persistSession = useCallback(() => {
     const records: StoredTab[] = []
     let snapshotBytes = 0
+    let skipped = 0
     for (const item of tabs) {
       if (!item.source) continue
       const record: StoredTab = {
@@ -479,14 +594,24 @@ export default function App() {
         isDir: item.source.isDir,
         scrollTop: scrollMap.current.get(item.id) ?? 0,
       }
-      // 快照来源把内容一起存下，刷新后恢复成只读标签；超限的不存，避免拖垮 IndexedDB
-      if (item.source.kind === 'snapshot' && item.text.length <= SNAPSHOT_MAX_FILE_BYTES) {
-        if (snapshotBytes + item.text.length <= SNAPSHOT_MAX_TOTAL_BYTES) {
-          record.text = item.text
-          snapshotBytes += item.text.length
+      // 快照来源把内容一起存下，刷新后恢复成只读标签；
+      // 超过上限的标签整条都不存——只存元数据会恢复成空标签（白屏），不如不恢复
+      if (item.source.kind === 'snapshot') {
+        if (
+          item.text.length > SNAPSHOT_MAX_FILE_BYTES ||
+          snapshotBytes + item.text.length > SNAPSHOT_MAX_TOTAL_BYTES
+        ) {
+          skipped += 1
+          continue
         }
+        record.text = item.text
+        snapshotBytes += item.text.length
       }
       records.push(record)
+    }
+    if (skipped > 0 && !oversizeNotified.current) {
+      oversizeNotified.current = true
+      setToast(`有 ${skipped} 篇拖拽文档内容过大，未随会话保存`)
     }
     void saveSession({ version: 1, updatedAt: Date.now(), activeId, tabs: records })
   }, [tabs, activeId])
@@ -549,13 +674,13 @@ export default function App() {
   const handleJumpToHit = useCallback(
     (hit: SearchHit) => {
       if (!library) return
-      const id = `${library.rootName}::${hit.path}`
+      const id = tabId(library, hit.path)
       // data-line 是 0 起的源码行号，命中行号从 1 起
       const scrollWhenReady = () => {
         requestAnimationFrame(() =>
           requestAnimationFrame(() => {
             if (!tabsRef.current.some((item) => item.id === id)) return
-            if (activeIdRef.current !== id) setActiveId(id)
+            if (activeIdRef.current !== id) selectTab(id)
             if (contentRef.current) {
               scrollPreviewToLine(contentRef.current, hit.line - 1)
               scrollMap.current.set(id, contentRef.current.scrollTop)
@@ -571,36 +696,169 @@ export default function App() {
       pendingJump.current = { id, line: hit.line - 1 }
       void openTab(library, hit.path, hit.name)
     },
-    [library, openTab],
+    [library, openTab, selectTab],
   )
 
-  // 新开的标签就位后，执行「跳到命中行」
+  /** 等目标文档挂载后把预览滚到锚点：先按原 id 找，再按 slugify 兜底 */
+  const scrollToAnchor = useCallback((anchor: string, tabId?: string) => {
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const scroller = contentRef.current
+        if (!scroller) return
+        const target =
+          document.getElementById(anchor) ?? document.getElementById(slugify(anchor))
+        if (!target) return
+        const offset =
+          target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
+        scroller.scrollTo({ top: Math.max(0, offset - 20) })
+        const id = tabId ?? activeIdRef.current
+        if (id) scrollMap.current.set(id, scroller.scrollTop)
+      }),
+    )
+  }, [])
+
+  // 点击正文里的站内链接：在应用内打开，绝不交给浏览器整页导航
+  const openLinkedDoc = useCallback(
+    (href: string) => {
+      const current = tabsRef.current.find((item) => item.id === activeIdRef.current)
+      if (!current) return
+      const path = resolveDocHref(current.path, href)
+      if (!path) {
+        setToast('只能打开当前文档库里的相对链接')
+        return
+      }
+      const doc =
+        current.lib.docs.find((item) => item.path === path) ??
+        current.lib.docs.find((item) => item.path.toLowerCase() === path.toLowerCase()) ??
+        current.lib.docs.find((item) => item.path === `${path}.md`)
+      if (!doc) {
+        setToast(
+          current.lib.kind === 'single'
+            ? '单文件模式打不开同目录的其他文档，请先用「打开文件夹」'
+            : `找不到文件：${path}`,
+        )
+        return
+      }
+      const anchor = hrefAnchor(href)
+      const id = tabId(current.lib, doc.path)
+      if (tabsRef.current.some((item) => item.id === id)) {
+        selectTab(id)
+        if (anchor) scrollToAnchor(anchor, id)
+        return
+      }
+      if (anchor) pendingJump.current = { id, anchor }
+      void openTab(current.lib, doc.path, doc.name)
+    },
+    [openTab, scrollToAnchor, selectTab],
+  )
+
+  // 新开的标签就位后，执行「跳到命中行 / 锚点」
   useEffect(() => {
     const jump = pendingJump.current
     if (!jump || !tabs.some((item) => item.id === jump.id)) return
     pendingJump.current = null
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        if (!contentRef.current) return
-        scrollPreviewToLine(contentRef.current, jump.line)
-        scrollMap.current.set(jump.id, contentRef.current.scrollTop)
-      }),
-    )
-  }, [tabs])
+    const line = jump.line
+    if (line !== undefined) {
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          if (!contentRef.current) return
+          scrollPreviewToLine(contentRef.current, line)
+          scrollMap.current.set(jump.id, contentRef.current.scrollTop)
+        }),
+      )
+      return
+    }
+    if (jump.anchor) scrollToAnchor(jump.anchor, jump.id)
+  }, [tabs, scrollToAnchor])
 
   /* ---------------- 编辑与保存 ---------------- */
 
-  const updateText = useCallback((text: string) => {
-    const id = activeIdRef.current
-    if (!id) return
+  const applyText = useCallback((id: string, text: string) => {
     setTabs((prev) => prev.map((item) => (item.id === id ? { ...item, text } : item)))
-    window.clearTimeout(editTimer.current)
-    editTimer.current = window.setTimeout(() => {
+    const pending = editTimers.current.get(id)
+    if (pending !== undefined) window.clearTimeout(pending)
+    const timer = window.setTimeout(() => {
+      editTimers.current.delete(id)
       setTabs((prev) =>
         prev.map((item) => (item.id === id ? { ...item, html: renderMarkdown(item.text) } : item)),
       )
     }, 140)
+    editTimers.current.set(id, timer)
   }, [])
+
+  const updateText = useCallback(
+    (text: string) => {
+      const id = activeIdRef.current
+      if (!id) return
+      applyText(id, text)
+    },
+    [applyText],
+  )
+
+  /**
+   * 粘贴图片：写进文档同目录的 assets/，再把 Markdown 插到光标处。
+   * 写盘是异步的，期间用户可能继续输入甚至切走标签，所以插入前重新取一次内容与光标。
+   */
+  const handlePasteImage = useCallback(
+    (file: File, range: { start: number; end: number }) => {
+      const current = tabsRef.current.find((item) => item.id === activeIdRef.current)
+      if (!current) return
+      if (!imageExtension(file.type)) {
+        setToast(`不支持的图片格式：${file.type || '未知'}`)
+        return
+      }
+      if (file.size > MAX_PASTE_IMAGE_BYTES) {
+        setToast('图片超过 20 MB，未保存')
+        return
+      }
+      const writeAsset = current.lib.writeAsset
+      if (!writeAsset) {
+        setToast(
+          current.lib.kind === 'single'
+            ? '当前文档没有目录上下文，无法保存图片；请用「打开文件夹」重新打开'
+            : '当前文档来源不支持写入图片',
+        )
+        return
+      }
+
+      void (async () => {
+        try {
+          const src = await writeAsset(current.path, pastedImageFileName(file.type), file)
+          const latest = tabsRef.current.find((item) => item.id === current.id)
+          if (!latest) return
+
+          const active = activeIdRef.current === current.id
+          const area = active ? textareaRef.current : null
+          // textarea 的 value 与选区都是 LF 坐标；磁盘读进来的文本可能是 CRLF，
+          // 直接拿原文本按选区偏移插入会插到错误位置（甚至插进 \r 和 \n 之间）
+          const baseText = area ? area.value : normalizeNewlines(latest.text)
+          const at = area
+            ? { start: area.selectionStart, end: area.selectionEnd }
+            : range
+          const inserted = insertImageMarkdown(
+            baseText,
+            at.start,
+            at.end,
+            imageMarkdown(src),
+          )
+          applyText(current.id, inserted.text)
+
+          if (area) {
+            requestAnimationFrame(() => {
+              const target = textareaRef.current
+              if (!target) return
+              target.focus()
+              target.setSelectionRange(inserted.caret, inserted.caret)
+            })
+          }
+          setToast(`图片已保存到 ${src}`)
+        } catch (error) {
+          setToast(`图片保存失败：${messageOf(error)}`)
+        }
+      })()
+    },
+    [applyText],
+  )
 
   const saveActive = useCallback(async () => {
     const id = activeIdRef.current
@@ -744,7 +1002,7 @@ export default function App() {
           setQuery('')
           setTab('files')
           const id = await openTab(lib, doc.path, doc.name)
-          // 会话恢复可能比这里晚完成，用 pendingFocus 保证「刚点开的文件」最终在前台
+          // 会话恢复可能还在进行；pendingFocus 作为最后一道保险，确保新文件在前台
           if (id) pendingFocus.current = id
         } catch (error) {
           setToast(`打开失败：${messageOf(error)}`)
@@ -752,23 +1010,15 @@ export default function App() {
       }
     }
 
-    // 必须等会话恢复完再打开命令行带来的文件，
-    // 否则恢复出来的标签会把「刚点开的文件」顶掉
-    // 无论是命令行参数还是第二个实例，都要等会话恢复完再打开，
-    // 否则恢复出来的标签会把「刚点开的文件」顶掉
-    const scheduleOpen = async (paths: string[]) => {
-      await restorePromise.current
-      if (!disposed) await openPaths(paths)
-    }
-
+    // 不再等会话恢复：主进程会把启动文件排队到 app:initial，
+    // 渲染进程拿到就打开；前台由 activeIntentRef / focusSeq 保证新文件优先。
     void (async () => {
-      await restorePromise.current
       const paths = await desktopBridge.initialFiles()
       if (disposed || paths.length === 0) return
       await openPaths(paths)
     })()
 
-    const offFiles = desktopBridge.onOpenFiles((paths) => void scheduleOpen(paths))
+    const offFiles = desktopBridge.onOpenFiles((paths) => void openPaths(paths))
     const offFolder = desktopBridge.onOpenFolder((folder) => {
       void (async () => {
         try {
@@ -875,6 +1125,7 @@ export default function App() {
       dark={prefs.theme === 'dark'}
       onOutline={handleOutline}
       onActiveHeading={handleActiveHeading}
+      onOpenLink={openLinkedDoc}
     />
   ) : null
 
@@ -995,7 +1246,7 @@ export default function App() {
         <TabBar
           tabs={tabs}
           activeId={activeId}
-          onSelect={setActiveId}
+          onSelect={selectTab}
           onClose={closeTab}
           onCloseOthers={closeOthers}
           onCloseAll={closeAll}
@@ -1022,6 +1273,7 @@ export default function App() {
               dirty={dirty}
               onChange={updateText}
               onSave={() => void saveActive()}
+              onPasteImage={handlePasteImage}
               textareaRef={textareaRef}
               mirrorRef={mirrorRef}
             />

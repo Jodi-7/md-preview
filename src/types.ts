@@ -63,6 +63,12 @@ export interface Library {
   /** 只有拿到句柄、且有写权限时才有 */
   writeDoc?(path: string, text: string): Promise<void>
   /**
+   * 把图片写进文档同目录的 assets/ 下，返回可直接写进 Markdown 的相对路径
+   * （例如 `assets/image-20261202-160035-1a2b.png`）。
+   * 没有目录上下文或只读来源不实现。
+   */
+  writeAsset?(docPath: string, fileName: string, data: Blob): Promise<string>
+  /**
    * 可选的目录内全文搜索。实现差异（IPC / 逐文件读）收在库内部，
    * 没有实现的库由界面层隐藏入口。命中总数由实现方封顶。
    */

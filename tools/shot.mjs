@@ -8,6 +8,7 @@ import os from 'node:os'
 /**
  * 自动找本机的 Chrome / Edge；找不到就用 CHROME_PATH 指定。
  * 桌面版可以改用 --bin= 指向打包出来的 exe，这时不需要浏览器。
+ * --init=<js> 会在页面脚本之前注入执行，用来制造「恢复还没完成就打开文件」这类时序。
  */
 const CHROME =
   process.env.CHROME_PATH ??
@@ -33,6 +34,9 @@ const scrollFlag = flags.find((flag) => flag.startsWith('--scroll='))
 const profileFlag = flags.find((flag) => flag.startsWith('--profile='))
 const binFlag = flags.find((flag) => flag.startsWith('--bin='))
 const openFlag = flags.find((flag) => flag.startsWith('--open='))
+const initFlag = flags.find((flag) => flag.startsWith('--init='))
+// --arg= 可重复：桌面版用来追加 Electron 位置参数（例如启动时要打开的文件）
+const extraArgs = flags.filter((flag) => flag.startsWith('--arg=')).map((flag) => flag.slice('--arg='.length))
 
 const customBin = binFlag ? binFlag.slice('--bin='.length) : null
 const openTarget = openFlag ? openFlag.slice('--open='.length) : null
@@ -55,7 +59,13 @@ delete childEnv.ELECTRON_RUN_AS_NODE
 const chrome = customBin
   ? spawn(
       customBin,
-      [`--remote-debugging-port=${PORT}`, ...(openTarget ? [openTarget] : [])],
+      [
+        `--remote-debugging-port=${PORT}`,
+        // 桌面版验证也隔离配置目录，避免动到本机真实的会话数据
+        ...(profileFlag ? [`--user-data-dir=${profile}`] : []),
+        ...(openTarget ? [openTarget] : []),
+        ...extraArgs,
+      ],
       { stdio: 'ignore', env: childEnv },
     )
   : spawn(
@@ -168,6 +178,16 @@ try {
 
   await send('Page.enable')
   await send('Runtime.enable')
+
+  // 在页面自己的脚本之前注入，用来模拟时序（例如延迟会话恢复）
+  if (initFlag) {
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: initFlag.slice('--init='.length) })
+    if (customBin) {
+      // 桌面版启动时页面已经加载完，重载一次让 init 生效
+      await send('Page.reload')
+      await sleep(1200)
+    }
+  }
 
   if (!customBin) {
     await send('Emulation.setDeviceMetricsOverride', {

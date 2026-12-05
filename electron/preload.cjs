@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('desktop', {
   scan: (root) => ipcRenderer.invoke('fs:scan', root),
   read: (filePath) => ipcRenderer.invoke('fs:read', filePath),
   write: (filePath, text) => ipcRenderer.invoke('fs:write', filePath, text),
+  writeBinary: (filePath, data) => ipcRenderer.invoke('fs:writeBinary', filePath, data),
   stat: (filePath) => ipcRenderer.invoke('fs:stat', filePath),
   exists: (filePath) => ipcRenderer.invoke('fs:exists', filePath),
   toUrl: (filePath) => toFileUrl(filePath),

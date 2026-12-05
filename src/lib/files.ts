@@ -233,7 +233,7 @@ export interface FsFileHandle {
   kind: 'file'
   getFile(): Promise<File>
   createWritable(options?: { keepExistingData?: boolean }): Promise<{
-    write(data: string): Promise<void>
+    write(data: string | Blob | BufferSource): Promise<void>
     close(): Promise<void>
   }>
   queryPermission?(descriptor: { mode: 'read' | 'readwrite' }): Promise<PermissionState>
@@ -244,8 +244,8 @@ export interface FsDirHandle {
   name: string
   kind: 'directory'
   values(): AsyncIterableIterator<FsFileHandle | FsDirHandle>
-  getDirectoryHandle(name: string): Promise<FsDirHandle>
-  getFileHandle(name: string): Promise<FsFileHandle>
+  getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<FsDirHandle>
+  getFileHandle(name: string, options?: { create?: boolean }): Promise<FsFileHandle>
   queryPermission?(descriptor: { mode: 'read' | 'readwrite' }): Promise<PermissionState>
   requestPermission?(descriptor: { mode: 'read' | 'readwrite' }): Promise<PermissionState>
 }
@@ -307,6 +307,24 @@ async function handleByPath(root: FsDirHandle, rel: string): Promise<FsFileHandl
   }
 }
 
+/** 逐级创建目录；已存在时 getDirectoryHandle 不会报错 */
+async function ensureDirectory(root: FsDirHandle, rel: string): Promise<FsDirHandle> {
+  let dir = root
+  for (const part of rel.split('/').filter(Boolean)) {
+    dir = await dir.getDirectoryHandle(part, { create: true })
+  }
+  return dir
+}
+
+/** 写盘前确认权限：目录以只读方式打开时，这里才向用户申请一次读写授权 */
+async function requestWrite(handle: FsFileHandle | FsDirHandle): Promise<void> {
+  const permission = await handle.queryPermission?.({ mode: 'readwrite' })
+  if (permission && permission !== 'granted') {
+    const next = await handle.requestPermission?.({ mode: 'readwrite' })
+    if (next !== 'granted') throw new Error('没有写入权限')
+  }
+}
+
 function handleLibrary(root: FsDirHandle, kind: LibraryKind): Promise<Library> {
   return scanDirectory(root).then(({ docs, files }) => {
     const objectUrls: string[] = []
@@ -334,15 +352,20 @@ function handleLibrary(root: FsDirHandle, kind: LibraryKind): Promise<Library> {
         const handle = files.get(path)
         if (!handle) throw new Error(`找不到文件：${path}`)
 
-        const permission = await root.queryPermission?.({ mode: 'readwrite' })
-        if (permission && permission !== 'granted') {
-          const next = await root.requestPermission?.({ mode: 'readwrite' })
-          if (next !== 'granted') throw new Error('没有写入权限')
-        }
-
+        await requestWrite(root)
         const writable = await handle.createWritable()
         await writable.write(text)
         await writable.close()
+      },
+      async writeAsset(docPath, fileName, data) {
+        await requestWrite(root)
+        const dir = dirOf(docPath)
+        const target = await ensureDirectory(root, dir ? `${dir}/assets` : 'assets')
+        const handle = await target.getFileHandle(fileName.replace(/[\\/]/g, '_'), { create: true })
+        const writable = await handle.createWritable()
+        await writable.write(data)
+        await writable.close()
+        return `assets/${handle.name}`
       },
       search(query) {
         return searchDocs(docs, query, (path) => {
@@ -414,11 +437,7 @@ export async function libraryFromFileHandle(handle: FsFileHandle): Promise<Libra
       return { mtime: next.lastModified, size: next.size }
     },
     async writeDoc(_path, text) {
-      const permission = await handle.queryPermission?.({ mode: 'readwrite' })
-      if (permission && permission !== 'granted') {
-        const asked = await handle.requestPermission?.({ mode: 'readwrite' })
-        if (asked !== 'granted') throw new Error('没有写入权限')
-      }
+      await requestWrite(handle)
       const writable = await handle.createWritable()
       await writable.write(text)
       await writable.close()

@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+} from 'react'
 import type { Library, OutlineItem } from '../types'
 import { loadMermaid } from '../lib/mermaid'
 import { loadKatex } from '../lib/katex'
@@ -13,9 +20,16 @@ interface Props {
   dark: boolean
   onOutline(items: OutlineItem[]): void
   onActiveHeading(id: string): void
+  /** 点击正文里的站内链接（相对路径），由上层决定打开哪个文档 */
+  onOpenLink(href: string): void
 }
 
 const HEADING_SELECTOR = 'h1[id], h2[id], h3[id], h4[id]'
+
+/** 站外网页链接：新开标签 / 系统浏览器，绝不在当前页导航 */
+const WEB_HREF_RE = /^(?:https?:)?\/\//i
+/** 交给系统处理的协议（邮件、电话） */
+const SYSTEM_HREF_RE = /^(?:mailto|tel):/i
 
 export function DocumentView({
   html,
@@ -26,9 +40,11 @@ export function DocumentView({
   dark,
   onOutline,
   onActiveHeading,
+  onOpenLink,
 }: Props) {
   const articleRef = useRef<HTMLElement>(null)
   const plan = useMemo(() => splitIntoChunks(html), [html])
+  const empty = useMemo(() => plan.chunks.every((chunk) => chunk.trim() === ''), [plan])
   // 大文档先挂首块出首屏，其余块逐帧补齐；小文档一次挂完，行为与过去一致
   const [mounted, setMounted] = useState(() => (plan.chunked ? 1 : plan.chunks.length))
 
@@ -230,12 +246,49 @@ export function DocumentView({
 
   const style = { '--doc-scale': String(fontScale) } as CSSProperties
 
+  // 站内链接必须在应用内消化：一旦让浏览器整页导航到 .md，
+  // 整个 SPA 会被卸载，界面变成白屏且无法恢复
+  const handleContentClick = (event: ReactMouseEvent<HTMLElement>) => {
+    if (event.defaultPrevented || (event.button !== 0 && event.button !== 1)) return
+    const anchor = (event.target as Element | null)?.closest?.('a[href]')
+    if (!anchor) return
+    const href = (anchor.getAttribute('href') ?? '').trim()
+    if (!href || href.startsWith('#')) return
+    if (SYSTEM_HREF_RE.test(href)) return
+
+    if (WEB_HREF_RE.test(href)) {
+      // 带修饰键 / 中键时交给浏览器按「新标签」处理
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button === 1) return
+      // 站外网页链接：强制新开，防止当前页被导航走
+      if (anchor.getAttribute('target') !== '_blank') {
+        event.preventDefault()
+        window.open(href, '_blank', 'noopener,noreferrer')
+      }
+      return
+    }
+
+    // 站内相对链接：无论是否按修饰键都在应用内打开，
+    // 否则新标签页会落到不存在的路由（同样白屏）
+    event.preventDefault()
+    onOpenLink(href)
+  }
+
   return (
-    <article ref={articleRef} className={`md${wide ? ' is-wide' : ''}`} style={style}>
+    <article
+      ref={articleRef}
+      className={`md${wide ? ' is-wide' : ''}`}
+      style={style}
+      onClick={handleContentClick}
+      onAuxClick={handleContentClick}
+    >
       <div className="md-body">
-        {plan.chunks.slice(0, mounted).map((chunk, index) => (
-          <div key={index} className="md-chunk" dangerouslySetInnerHTML={{ __html: chunk }} />
-        ))}
+        {empty ? (
+          <p className="md-empty">这个文件是空的。</p>
+        ) : (
+          plan.chunks.slice(0, mounted).map((chunk, index) => (
+            <div key={index} className="md-chunk" dangerouslySetInnerHTML={{ __html: chunk }} />
+          ))
+        )}
       </div>
     </article>
   )

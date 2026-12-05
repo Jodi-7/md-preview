@@ -5,12 +5,35 @@ interface Props {
   dirty: boolean
   onChange(value: string): void
   onSave(): void
+  /** 粘贴图片：由上层负责写盘并把 Markdown 插回源码 */
+  onPasteImage(file: File, range: { start: number; end: number }): void
   textareaRef: RefObject<HTMLTextAreaElement | null>
   mirrorRef: RefObject<HTMLDivElement | null>
 }
 
-export function Editor({ value, dirty, onChange, onSave, textareaRef, mirrorRef }: Props) {
+export function Editor({ value, dirty, onChange, onSave, onPasteImage, textareaRef, mirrorRef }: Props) {
   const lines = value.split('\n')
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    // 截图/复制的图片在剪贴板里是 file 项；getAsFile 必须在事件同步阶段调用
+    let file: File | null = null
+    for (const item of Array.from(event.clipboardData?.items ?? [])) {
+      if (item.kind !== 'file' || !item.type.startsWith('image/')) continue
+      file = item.getAsFile()
+      if (file) break
+    }
+    if (!file) {
+      file =
+        Array.from(event.clipboardData?.files ?? []).find((entry) =>
+          entry.type.startsWith('image/'),
+        ) ?? null
+    }
+    if (!file) return
+
+    event.preventDefault()
+    const element = event.currentTarget
+    onPasteImage(file, { start: element.selectionStart, end: element.selectionEnd })
+  }
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
@@ -38,7 +61,7 @@ export function Editor({ value, dirty, onChange, onSave, textareaRef, mirrorRef 
         <span className="editor-title">源码</span>
         {dirty && <span className="editor-dirty">未保存</span>}
         <span className="editor-hint">
-          <kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>S</kbd> 保存
+          可粘贴图片 · <kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>S</kbd> 保存
         </span>
       </header>
 
@@ -52,6 +75,7 @@ export function Editor({ value, dirty, onChange, onSave, textareaRef, mirrorRef 
           autoCorrect="off"
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
           aria-label="Markdown 源码编辑区"
         />
         <div className="editor-mirror" ref={mirrorRef} aria-hidden="true">

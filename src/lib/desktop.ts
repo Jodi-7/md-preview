@@ -13,6 +13,8 @@ export interface DesktopBridge {
   scan(root: string): Promise<DesktopScan>
   read(filePath: string): Promise<string>
   write(filePath: string, text: string): Promise<{ mtime: number; size: number }>
+  /** 写二进制文件（粘贴图片用），父目录不存在时由主进程创建 */
+  writeBinary(filePath: string, data: ArrayBuffer): Promise<{ mtime: number; size: number }>
   stat(filePath: string): Promise<{ mtime: number; size: number } | null>
   exists(filePath: string): Promise<boolean>
   toUrl(filePath: string): string
@@ -41,6 +43,13 @@ function joinPath(root: string, rel: string): string {
 function dirName(filePath: string): string {
   const index = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'))
   return index < 0 ? '' : filePath.slice(0, index)
+}
+
+/** 图片统一存到文档同目录的 assets/ 下，返回绝对路径 */
+function assetPathFor(docFile: string, fileName: string): string {
+  const dir = dirName(docFile)
+  const separator = dir.includes('\\') ? '\\' : '/'
+  return `${dir}${separator}assets${separator}${fileName.replace(/[\\/]/g, '_')}`
 }
 
 function baseName(filePath: string): string {
@@ -110,6 +119,11 @@ export async function libraryFromDesktop(mode: 'file' | 'dir', target: string): 
       writeDoc: async (_path, text) => {
         await api.write(target, text)
       },
+      async writeAsset(_docPath, fileName, data) {
+        const safeName = fileName.replace(/[\\/]/g, '_')
+        await api.writeBinary(assetPathFor(target, safeName), await data.arrayBuffer())
+        return `assets/${safeName}`
+      },
       async resolveAsset(_docPath, src) {
         if (!src || /^(https?:|data:|blob:|mailto:|\/\/|#)/i.test(src)) return null
         const resolved = resolveInside(dirName(target), '', src)
@@ -144,6 +158,11 @@ export async function libraryFromDesktop(mode: 'file' | 'dir', target: string): 
     search: (query) => api.search(target, query),
     writeDoc: async (path, text) => {
       await api.write(joinPath(target, path), text)
+    },
+    async writeAsset(docPath, fileName, data) {
+      const safeName = fileName.replace(/[\\/]/g, '_')
+      await api.writeBinary(assetPathFor(joinPath(target, docPath), safeName), await data.arrayBuffer())
+      return `assets/${safeName}`
     },
     async resolveAsset(docPath, src) {
       if (!src || /^(https?:|data:|blob:|mailto:|\/\/|#)/i.test(src)) return null

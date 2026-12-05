@@ -27,6 +27,14 @@
   overflow-wrap: break-word;
 }
 
+/* 空文件不要留成一片纯白 */
+.md-empty {
+  margin: 0;
+  padding: 24px 0;
+  color: var(--text-3);
+  font-size: calc(14px * var(--doc-scale));
+}
+
 .md-body > :first-child,
 .md-body > .md-chunk:first-child > :first-child {
   margin-top: 0;

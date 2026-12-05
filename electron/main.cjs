@@ -3,6 +3,7 @@
 const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron')
 const fs = require('node:fs/promises')
 const path = require('node:path')
+const { pathToFileURL } = require('node:url')
 
 const MARKDOWN_RE = /\.(md|markdown|mdown|mkd)$/i
 const SKIP_DIRS = new Set([
@@ -13,8 +14,10 @@ const MAX_FILES = 4000
 const MAX_DEPTH = 12
 
 let mainWindow = null
-/** 启动时命令行带来的文件（用于「双击 .md 打开」） */
+/** 启动 / 加载期间收到的文件，等渲染进程主动来取（app:initial） */
 let pendingFiles = []
+/** 渲染进程是否已经注册好监听（调用过 app:initial）；否则 IPC 消息会丢 */
+let rendererReady = false
 
 function fileFromArgv(argv) {
   // 打包后 argv[0] 是 exe；开发时 argv[1] 是项目目录
@@ -24,14 +27,46 @@ function fileFromArgv(argv) {
     .map((arg) => path.resolve(arg))
 }
 
+function focusWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.focus()
+}
+
 function sendOpenFiles(files) {
   if (files.length === 0) return
-  if (mainWindow && !mainWindow.isDestroyed()) {
+  // 页面还在加载时先排队：ipcRenderer 没有监听者时消息会被直接丢弃
+  if (mainWindow && !mainWindow.isDestroyed() && rendererReady) {
     mainWindow.webContents.send('app:open-files', files)
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.focus()
+    focusWindow()
   } else {
-    pendingFiles = files
+    pendingFiles.push(...files)
+  }
+}
+
+/** 导航目标是否还是应用自己的页面（query / hash 变化算同一个页面） */
+function sameDocumentUrl(url, appUrl) {
+  try {
+    const next = new URL(url)
+    const base = new URL(appUrl)
+    return (
+      next.protocol === base.protocol &&
+      next.host === base.host &&
+      next.pathname === base.pathname
+    )
+  } catch {
+    return false
+  }
+}
+
+/** 是否同源（file: 链接的 host 都是空，按同源处理，一律拦下） */
+function sameOriginUrl(url, appUrl) {
+  try {
+    const next = new URL(url)
+    const base = new URL(appUrl)
+    return next.protocol === base.protocol && next.host === base.host
+  } catch {
+    return false
   }
 }
 
@@ -55,17 +90,27 @@ function createWindow() {
   })
 
   const devUrl = process.env.MDP_DEV_URL
+  const indexPath = path.join(__dirname, '..', 'dist', 'index.html')
+  const appUrl = devUrl ?? pathToFileURL(indexPath).href
+  rendererReady = false
   if (devUrl) {
     mainWindow.loadURL(devUrl)
   } else {
-    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
+    mainWindow.loadFile(indexPath)
   }
 
-  mainWindow.webContents.on('did-finish-load', () => {
-    if (pendingFiles.length > 0) {
-      sendOpenFiles(pendingFiles)
-      pendingFiles = []
-    }
+  // 刷新 / 重新加载时监听者会消失，期间到达的文件先排队
+  mainWindow.webContents.on('did-start-loading', () => {
+    rendererReady = false
+  })
+
+  // 正文里的相对链接一旦触发整页导航，SPA 会被卸载成白屏且再也回不来。
+  // 渲染进程已经拦截；这里再兜一层：除应用页面外的一切跳转都不允许。
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (sameDocumentUrl(url, appUrl)) return
+    event.preventDefault()
+    // 同源的其它路径是不存在的应用内路由，静默拦下；真正的站外链接交给系统浏览器
+    if (/^https?:/i.test(url) && !sameOriginUrl(url, appUrl)) shell.openExternal(url)
   })
 
   // 站外链接交给系统浏览器，不要在应用窗口里打开
@@ -206,6 +251,14 @@ ipcMain.handle('fs:write', async (_event, filePath, text) => {
   return { mtime: stat.mtimeMs, size: stat.size }
 })
 
+// 粘贴图片：渲染进程只传二进制内容，目录由主进程按需创建（assets/）
+ipcMain.handle('fs:writeBinary', async (_event, filePath, data) => {
+  await fs.mkdir(path.dirname(filePath), { recursive: true })
+  await fs.writeFile(filePath, Buffer.from(data))
+  const stat = await fs.stat(filePath)
+  return { mtime: stat.mtimeMs, size: stat.size }
+})
+
 ipcMain.handle('fs:stat', async (_event, filePath) => {
   try {
     const stat = await fs.stat(filePath)
@@ -261,8 +314,11 @@ ipcMain.on('shell:reveal', (_event, filePath) => {
 })
 
 ipcMain.handle('app:initial', () => {
+  // 渲染进程在这里才真正具备接收 onOpenFiles 的能力
+  rendererReady = true
   const files = pendingFiles
   pendingFiles = []
+  if (files.length > 0) focusWindow()
   return files
 })
 
