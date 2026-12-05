@@ -4,24 +4,40 @@
 
 ## 常用命令
 
-包管理器用 **pnpm**。没有测试框架，验证手段只有两个：类型检查 + CDP 浏览器断言。
+包管理器用 **pnpm**。验证手段：类型检查、vitest 单元测试、CDP 浏览器断言。
 
 ```bash
 pnpm dev            # 网页版开发服务器，固定 http://localhost:5180（strictPort）
 pnpm build          # tsc --noEmit + vite build → dist/（构建即校验）
 pnpm typecheck      # 仅类型检查
-pnpm test           # vitest 单元测试（tests/，纯函数：搜索/分块/同步/路径）
+pnpm test           # vitest 单元测试（tests/，纯函数：搜索/分块/同步/路径/粘贴图片）
 pnpm desktop        # pnpm build && electron .（加载 dist/ 产物）
 pnpm dist           # 打包桌面版到 release/MarkdownPreview/（不用 electron-builder，见 scripts/package-desktop.mjs）
+pnpm install:local  # 打包并安装到 %LOCALAPPDATA%\MarkdownPreview，更新快捷方式并重启
 pnpm scan           # tools/scan-secrets.mjs，开源前敏感信息扫描
 node tools/shot.mjs <url> out.png <w> <h> "<js表达式>"   # CDP 截图 + DOM 断言 + 控制台错误收集
 ```
 
 桌面版连开发服务器：`MDP_DEV_URL=http://localhost:5180 electron .`（或 `pnpm desktop:dev`）。
 
+## 更新后的本地安装（强制）
+
+每次完成代码修改并通过 typecheck / test / build 后，**必须主动**把最新版打包安装到本机，不要等用户要求：
+
+```bash
+pnpm build
+pnpm install:local        # 等价于 node scripts/install-local.mjs
+```
+
+- 安装目标固定为 `%LOCALAPPDATA%\MarkdownPreview`，桌面快捷方式会同步更新。
+- **不要**写 `D:\Application\MarkdownPreview`：该目录 ACL 仅管理员可写，覆盖会失败。
+- 安装脚本会关闭**所有** `MarkdownPreview` 进程（包括 `D:\Application` 的旧版，否则旧实例会占住单实例锁），然后重启最新版；如果用户可能有未保存内容，先提醒保存，但仍要在本次更新结束前完成安装。
+- 安装后确认 `%LOCALAPPDATA%\MarkdownPreview\resources\app\dist\assets\index-*.js` 是本次构建产物，并确认应用已启动。
+- 调试脚本 spawn Electron 前要删除 `ELECTRON_RUN_AS_NODE`；`install-local.mjs` 已处理这一点。
+
 ## 必读文档
 
-改代码前先读 [docs/04-implementation/实现说明.md](docs/04-implementation/实现说明.md)：目录结构、模块职责表、`Library`/`Tab` 接口契约、**第 5 节踩坑记录**（15 条实测坑，多数有对应代码防御）。想理解选型看 `docs/03-design/`，桌面版看 `docs/06-desktop/`。
+改代码前先读 [docs/04-implementation/实现说明.md](docs/04-implementation/实现说明.md)：目录结构、模块职责表、`Library`/`Tab` 接口契约、**第 5 节踩坑记录**（27 条实测坑，多数有对应代码防御）。想理解选型看 `docs/03-design/`，桌面版看 `docs/06-desktop/`。
 
 ## 架构边界
 
