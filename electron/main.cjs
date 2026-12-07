@@ -113,6 +113,19 @@ function createWindow() {
     if (/^https?:/i.test(url) && !sameOriginUrl(url, appUrl)) shell.openExternal(url)
   })
 
+  // 渲染进程异常退出会留下整片白窗口；自动重载一次，连续崩溃再提示
+  let crashReloadAt = 0
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    if (details.reason === 'clean-exit') return
+    const now = Date.now()
+    if (now - crashReloadAt < 10000) {
+      dialog.showErrorBox('界面进程异常退出', `原因：${details.reason}\n请重新启动应用。`)
+      return
+    }
+    crashReloadAt = now
+    mainWindow?.reload()
+  })
+
   // 站外链接交给系统浏览器，不要在应用窗口里打开
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) shell.openExternal(url)

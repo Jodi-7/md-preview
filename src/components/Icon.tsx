@@ -17,6 +17,9 @@ const PATHS: Record<string, string> = {
   columns: 'M2.5 3.5h11v9h-11z M8 3.5v9',
   save: 'M3.5 3.5h6l2.5 2.5v6.5h-8.5z M5.8 3.5v3.2h4v-3.2 M5.8 9.2h4.4',
   book: 'M2.5 3.5h4.2c0 0 .8.6.8 1.4v7.6c0-.8-.8-1.4-1.6-1.4H2.5z M13 3.5H8.8c0 0-.8.6-.8 1.4v7.6c0-.8.8-1.4 1.6-1.4H13z',
+  minus: 'M3.5 8h9',
+  plus: 'M3.5 8h9 M8 3.5v9',
+  external: 'M9.5 3H13v3.5 M13 3L7.5 8.5 M12 9.5v3h-9v-8.5H7',
 }
 
 export interface IconProps extends SVGProps<SVGSVGElement> {

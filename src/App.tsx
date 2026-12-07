@@ -48,7 +48,9 @@ import { Toolbar } from './components/Toolbar'
 import { TabBar } from './components/TabBar'
 import { Editor } from './components/Editor'
 import { DocumentView } from './components/DocumentView'
+import { ImageViewer } from './components/ImageViewer'
 import { PreviewSearch } from './components/PreviewSearch'
+import type { ViewerImage } from './lib/imageViewer'
 import { EmptyState } from './components/EmptyState'
 import { PasteDialog } from './components/PasteDialog'
 
@@ -95,6 +97,9 @@ export default function App() {
   const [loading, setLoading] = useState(false)
   const [restoreCandidates, setRestoreCandidates] = useState<StoredTab[]>([])
   const [findOpen, setFindOpen] = useState(false)
+  const [imageViewer, setImageViewer] = useState<{ images: ViewerImage[]; index: number } | null>(
+    null,
+  )
 
   const contentRef = useRef<HTMLDivElement>(null)
   /** 正文根节点：查找条需要它建文本索引 */
@@ -155,6 +160,11 @@ export default function App() {
   useEffect(() => {
     if (!activeId && findOpen) setFindOpen(false)
   }, [activeId, findOpen])
+
+  // 切文档/关标签时收起图片查看器，避免继续显示上一份文档的图集
+  useEffect(() => {
+    setImageViewer(null)
+  }, [activeId])
 
   // 兜底：activeId 绝不能指向已经关闭的标签，否则内容区会空白。
   // 正常路径（打开/关闭/恢复）都会同步维护，这里只处理遗漏的边界情况。
@@ -964,6 +974,13 @@ export default function App() {
   const handleOutline = useCallback((items: OutlineItem[]) => setOutline(items), [])
   const handleActiveHeading = useCallback((id: string) => setActiveHeading(id), [])
 
+  const openImageViewer = useCallback((images: ViewerImage[], index: number) => {
+    setImageViewer({ images, index })
+    // 更高层浮层打开时，收起查找条和移动端侧栏，避免抢焦点
+    setFindOpen(false)
+    setSidebarOpen(false)
+  }, [])
+
   const jumpTo = useCallback((id: string) => {
     const target = document.getElementById(id)
     const scroller = contentRef.current
@@ -1097,12 +1114,13 @@ export default function App() {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
         event.preventDefault()
+        if (imageViewer) return
         void saveActive()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [saveActive])
+  }, [imageViewer, saveActive])
 
   const dirty = activeTab ? activeTab.text !== activeTab.savedText : false
   const meta = useMemo(() => {
@@ -1135,6 +1153,7 @@ export default function App() {
       onOutline={handleOutline}
       onActiveHeading={handleActiveHeading}
       onOpenLink={openLinkedDoc}
+      onImageOpen={openImageViewer}
       expandAll={findOpen}
       externalArticleRef={articleRef}
     />
@@ -1162,6 +1181,7 @@ export default function App() {
           contentRef={contentRef}
           onOpen={() => setFindOpen(true)}
           onClose={() => setFindOpen(false)}
+          blocked={Boolean(imageViewer)}
         />
       )}
     </div>
@@ -1169,7 +1189,11 @@ export default function App() {
 
   return (
     <div className="app">
-      <aside className={`sidebar${sidebarOpen ? ' is-open' : ''}`} aria-label="侧栏">
+      <aside
+        className={`sidebar${sidebarOpen ? ' is-open' : ''}`}
+        aria-label="侧栏"
+        inert={imageViewer ? true : undefined}
+      >
         <div className="side-brand">
           <span className="brand-mark" aria-hidden="true">
             M
@@ -1262,7 +1286,7 @@ export default function App() {
         </div>
       </aside>
 
-      <main className="main">
+      <main className="main" inert={imageViewer ? true : undefined}>
         <Toolbar
           title={activeTab?.name ?? 'Markdown 预览器'}
           path={activeTab ? `${activeTab.rootName} / ${activeTab.path}` : ''}
@@ -1324,6 +1348,19 @@ export default function App() {
           contentPane
         )}
       </main>
+
+      {imageViewer && (
+        <ImageViewer
+          images={imageViewer.images}
+          index={imageViewer.index}
+          theme={prefs.theme as Theme}
+          onTheme={(next) => updatePrefs({ theme: next })}
+          onIndexChange={(index) =>
+            setImageViewer((current) => (current ? { ...current, index } : current))
+          }
+          onClose={() => setImageViewer(null)}
+        />
+      )}
 
       {sidebarOpen && (
         <button

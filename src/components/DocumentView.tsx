@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type RefObject,
 } from 'react'
@@ -12,6 +13,11 @@ import type { Library, OutlineItem } from '../types'
 import { loadMermaid } from '../lib/mermaid'
 import { loadKatex } from '../lib/katex'
 import { splitIntoChunks } from '../lib/chunks'
+import {
+  collectViewerImages,
+  isAbsoluteImageSource,
+  type ViewerImage,
+} from '../lib/imageViewer'
 
 interface Props {
   html: string
@@ -24,6 +30,8 @@ interface Props {
   onActiveHeading(id: string): void
   /** 点击正文里的站内链接（相对路径），由上层决定打开哪个文档 */
   onOpenLink(href: string): void
+  /** 点击正文图片，交给上层打开窗口内查看器 */
+  onImageOpen(images: ViewerImage[], index: number): void
   /** 查找条打开时一次性挂完所有分块，让全文可搜 */
   expandAll?: boolean
   /** 上层需要拿到正文根节点做查找/高亮 */
@@ -47,6 +55,7 @@ export function DocumentView({
   onOutline,
   onActiveHeading,
   onOpenLink,
+  onImageOpen,
   expandAll = false,
   externalArticleRef,
 }: Props) {
@@ -151,11 +160,23 @@ export function DocumentView({
     root.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
       const src = img.getAttribute('src') ?? ''
       if (!src || img.dataset.local === '1') return
+      // 网络图 / data: / blob: 等绝对地址不归本地资源解析管，原样交给渲染器
+      if (isAbsoluteImageSource(src)) {
+        img.dataset.local = '1'
+        return
+      }
       void library.resolveAsset(docPath, src).then((url) => {
         if (cancelled) return
         img.dataset.local = '1'
-        if (url) img.src = url
-        else img.classList.add('is-missing')
+        if (url) {
+          img.src = url
+        } else {
+          img.classList.add('is-missing')
+          img.removeAttribute('tabindex')
+          img.removeAttribute('role')
+          img.removeAttribute('aria-haspopup')
+          img.removeAttribute('aria-label')
+        }
       })
     })
 
@@ -163,6 +184,22 @@ export function DocumentView({
       cancelled = true
     }
   }, [enhanceKey, docPath, library])
+
+  // 正文图片可点击放大：补上键盘可达性与语义，缺失图不参与
+  useEffect(() => {
+    const root = articleRef.current
+    if (!root) return
+    root.querySelectorAll<HTMLImageElement>('.md-body img').forEach((img) => {
+      if (img.classList.contains('is-missing')) return
+      img.tabIndex = 0
+      img.setAttribute('role', 'button')
+      img.setAttribute('aria-haspopup', 'dialog')
+      if (!img.getAttribute('aria-label')) {
+        const alt = (img.getAttribute('alt') ?? '').trim()
+        img.setAttribute('aria-label', alt ? `查看图片：${alt}` : '查看图片')
+      }
+    })
+  }, [enhanceKey])
 
   // Mermaid：只有出现图表时才加载渲染器
   useEffect(() => {
@@ -269,11 +306,35 @@ export function DocumentView({
 
   const style = { '--doc-scale': String(fontScale) } as CSSProperties
 
+  const openImage = useCallback(
+    (img: HTMLImageElement) => {
+      const root = articleRef.current
+      if (!root || img.classList.contains('is-missing')) return false
+      const images = collectViewerImages(root)
+      const index = images.findIndex((item) => item.element === img)
+      if (index < 0) return false
+      onImageOpen(images, index)
+      return true
+    },
+    [onImageOpen],
+  )
+
   // 站内链接必须在应用内消化：一旦让浏览器整页导航到 .md，
   // 整个 SPA 会被卸载，界面变成白屏且无法恢复
   const handleContentClick = (event: ReactMouseEvent<HTMLElement>) => {
     if (event.defaultPrevented || (event.button !== 0 && event.button !== 1)) return
-    const anchor = (event.target as Element | null)?.closest?.('a[href]')
+    const target = event.target as Element | null
+    // 图片优先于图片外层链接：先开查看器，链接在查看器里再提供。
+    // 即使图片缺失/未入图集也要拦下默认行为，绝不让外层 <a> 触发整页导航（白屏）。
+    if (event.button === 0) {
+      const image = target?.closest?.('img') as HTMLImageElement | null
+      if (image) {
+        event.preventDefault()
+        openImage(image)
+        return
+      }
+    }
+    const anchor = target?.closest?.('a[href]')
     if (!anchor) return
     const href = (anchor.getAttribute('href') ?? '').trim()
     if (!href || href.startsWith('#')) return
@@ -296,6 +357,14 @@ export function DocumentView({
     onOpenLink(href)
   }
 
+  const handleContentKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    const image = (event.target as Element | null)?.closest?.('img') as HTMLImageElement | null
+    if (!image) return
+    event.preventDefault()
+    openImage(image)
+  }
+
   return (
     <article
       ref={attachArticle}
@@ -303,6 +372,7 @@ export function DocumentView({
       style={style}
       onClick={handleContentClick}
       onAuxClick={handleContentClick}
+      onKeyDown={handleContentKeyDown}
     >
       <div className="md-body">
         {empty ? (

@@ -29,6 +29,8 @@ interface Props {
   contentRef: RefObject<HTMLDivElement | null>
   onOpen(): void
   onClose(): void
+  /** 有更高层浮层（如图片查看器）时让出 Ctrl/⌘+F 和 Esc */
+  blocked?: boolean
 }
 
 interface Hit {
@@ -71,7 +73,15 @@ function makeSnippet(text: string, start: number, end: number): string {
   return `${from > 0 ? '…' : ''}${body}${to < text.length ? '…' : ''}`
 }
 
-export function PreviewSearch({ open, docKey, articleRef, contentRef, onOpen, onClose }: Props) {
+export function PreviewSearch({
+  open,
+  docKey,
+  articleRef,
+  contentRef,
+  onOpen,
+  onClose,
+  blocked = false,
+}: Props) {
   const [query, setQuery] = useState('')
   const [caseSensitive, setCaseSensitive] = useState(false)
   const [wholeWord, setWholeWord] = useState(false)
@@ -229,6 +239,7 @@ export function PreviewSearch({ open, docKey, articleRef, contentRef, onOpen, on
   // Ctrl/⌘+F 全局打开；Esc 关闭。搜索条不在时由浏览器接管默认查找。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (blocked) return
       const mod = event.ctrlKey || event.metaKey
       if (mod && event.key.toLowerCase() === 'f') {
         if (!articleRef.current) return
@@ -247,7 +258,7 @@ export function PreviewSearch({ open, docKey, articleRef, contentRef, onOpen, on
 
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, listOpen, onOpen, onClose, articleRef])
+  }, [open, listOpen, onOpen, onClose, articleRef, blocked])
 
   // 打开时聚焦输入框；切换文档也重新聚焦，保持连续查找
   useEffect(() => {
