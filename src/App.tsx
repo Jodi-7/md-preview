@@ -48,6 +48,7 @@ import { Toolbar } from './components/Toolbar'
 import { TabBar } from './components/TabBar'
 import { Editor } from './components/Editor'
 import { DocumentView } from './components/DocumentView'
+import { PreviewSearch } from './components/PreviewSearch'
 import { EmptyState } from './components/EmptyState'
 import { PasteDialog } from './components/PasteDialog'
 
@@ -93,8 +94,11 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [restoreCandidates, setRestoreCandidates] = useState<StoredTab[]>([])
+  const [findOpen, setFindOpen] = useState(false)
 
   const contentRef = useRef<HTMLDivElement>(null)
+  /** 正文根节点：查找条需要它建文本索引 */
+  const articleRef = useRef<HTMLElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const mirrorRef = useRef<HTMLDivElement>(null)
 
@@ -146,6 +150,11 @@ export default function App() {
   }, [toast])
 
   const activeTab = useMemo(() => tabs.find((item) => item.id === activeId) ?? null, [tabs, activeId])
+
+  // 关掉最后一个文档时顺手收起查找条，避免下次开文档时莫名出现
+  useEffect(() => {
+    if (!activeId && findOpen) setFindOpen(false)
+  }, [activeId, findOpen])
 
   // 兜底：activeId 绝不能指向已经关闭的标签，否则内容区会空白。
   // 正常路径（打开/关闭/恢复）都会同步维护，这里只处理遗漏的边界情况。
@@ -1126,8 +1135,37 @@ export default function App() {
       onOutline={handleOutline}
       onActiveHeading={handleActiveHeading}
       onOpenLink={openLinkedDoc}
+      expandAll={findOpen}
+      externalArticleRef={articleRef}
     />
   ) : null
+
+  const contentPane = (
+    <div className="content-shell">
+      <div className="content" ref={contentRef} onScroll={handleScroll}>
+        {activeTab ? (
+          preview
+        ) : (
+          <EmptyState
+            onOpenFiles={() => void openFilePicker()}
+            onOpenFolder={() => void openFolderPicker()}
+            onDemo={openDemo}
+            onPaste={() => setPasteOpen(true)}
+          />
+        )}
+      </div>
+      {activeTab && (
+        <PreviewSearch
+          open={findOpen}
+          docKey={activeId ?? ''}
+          articleRef={articleRef}
+          contentRef={contentRef}
+          onOpen={() => setFindOpen(true)}
+          onClose={() => setFindOpen(false)}
+        />
+      )}
+    </div>
+  )
 
   return (
     <div className="app">
@@ -1235,6 +1273,9 @@ export default function App() {
           view={view}
           dirty={dirty}
           canSave={Boolean(activeTab?.write)}
+          findOpen={findOpen}
+          canFind={Boolean(activeTab)}
+          onFind={() => setFindOpen((open) => !open)}
           onTheme={(next) => updatePrefs({ theme: next })}
           onFontSize={(next) => updatePrefs({ fontSize: next })}
           onWidth={(next) => updatePrefs({ width: next })}
@@ -1277,21 +1318,10 @@ export default function App() {
               textareaRef={textareaRef}
               mirrorRef={mirrorRef}
             />
-            <div className="content" ref={contentRef} onScroll={handleScroll}>
-              {preview}
-            </div>
+            {contentPane}
           </div>
         ) : (
-          <div className="content" ref={contentRef} onScroll={handleScroll}>
-            {activeTab ? preview : (
-              <EmptyState
-                onOpenFiles={() => void openFilePicker()}
-                onOpenFolder={() => void openFolderPicker()}
-                onDemo={openDemo}
-                onPaste={() => setPasteOpen(true)}
-              />
-            )}
-          </div>
+          contentPane
         )}
       </main>
 

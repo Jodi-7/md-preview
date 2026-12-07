@@ -11,6 +11,9 @@ interface Props {
   view: ViewMode
   dirty: boolean
   canSave: boolean
+  findOpen: boolean
+  canFind: boolean
+  onFind(): void
   onTheme(theme: Theme): void
   onFontSize(size: FontSize): void
   onWidth(width: ContentWidth): void
@@ -31,6 +34,9 @@ export function Toolbar({
   view,
   dirty,
   canSave,
+  findOpen,
+  canFind,
+  onFind,
   onTheme,
   onFontSize,
   onWidth,
@@ -60,6 +66,18 @@ export function Toolbar({
       </div>
 
       <div className="toolbar-actions">
+        <button
+          type="button"
+          className={`icon-btn${findOpen ? ' is-on' : ''}`}
+          onClick={onFind}
+          disabled={!canFind}
+          title={findOpen ? '关闭文档内查找' : '在文档内查找（Ctrl / ⌘ + F）'}
+          aria-label={findOpen ? '关闭文档内查找' : '在文档内查找'}
+          aria-pressed={findOpen}
+        >
+          <Icon name="search" />
+        </button>
+
         <button
           type="button"
           className={`icon-btn${split ? ' is-on' : ''}`}

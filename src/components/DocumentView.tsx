@@ -1,10 +1,12 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
+  type RefObject,
 } from 'react'
 import type { Library, OutlineItem } from '../types'
 import { loadMermaid } from '../lib/mermaid'
@@ -22,6 +24,10 @@ interface Props {
   onActiveHeading(id: string): void
   /** 点击正文里的站内链接（相对路径），由上层决定打开哪个文档 */
   onOpenLink(href: string): void
+  /** 查找条打开时一次性挂完所有分块，让全文可搜 */
+  expandAll?: boolean
+  /** 上层需要拿到正文根节点做查找/高亮 */
+  externalArticleRef?: RefObject<HTMLElement | null>
 }
 
 const HEADING_SELECTOR = 'h1[id], h2[id], h3[id], h4[id]'
@@ -41,6 +47,8 @@ export function DocumentView({
   onOutline,
   onActiveHeading,
   onOpenLink,
+  expandAll = false,
+  externalArticleRef,
 }: Props) {
   const articleRef = useRef<HTMLElement>(null)
   const plan = useMemo(() => splitIntoChunks(html), [html])
@@ -48,15 +56,30 @@ export function DocumentView({
   // 大文档先挂首块出首屏，其余块逐帧补齐；小文档一次挂完，行为与过去一致
   const [mounted, setMounted] = useState(() => (plan.chunked ? 1 : plan.chunks.length))
 
+  const attachArticle = useCallback(
+    (node: HTMLElement | null) => {
+      articleRef.current = node
+      if (externalArticleRef) externalArticleRef.current = node
+    },
+    [externalArticleRef],
+  )
+
   useEffect(() => {
     setMounted(plan.chunked ? 1 : plan.chunks.length)
   }, [plan])
+
+  // 查找一打开就把剩余分块全部挂上，索引才能覆盖全文。
+  // 关掉查找后不缩回，避免正在读的位置突然跳走。
+  useEffect(() => {
+    if (expandAll) setMounted(plan.chunks.length)
+  }, [expandAll, plan])
 
   // 自适应批量补块：两次调度间隔（≈上一块的提交耗时 + 帧等待）超过 120ms 说明
   // 单帧太重，批量减半；低于 60ms 则加 1。文档越大重排越贵，批量会自动收敛。
   const batchRef = useRef(2)
   const lastTickRef = useRef(0)
   useEffect(() => {
+    if (expandAll) return
     if (mounted >= plan.chunks.length) return
     const now = performance.now()
     if (lastTickRef.current > 0) {
@@ -75,7 +98,7 @@ export function DocumentView({
       cancelled = true
       cancelAnimationFrame(frame)
     }
-  }, [plan, mounted])
+  }, [plan, mounted, expandAll])
 
   // 后置增强在「每挂一块」后都要跑一遍；内部各自有幂等保护
   const enhanceKey = `${html}::${mounted}`
@@ -275,7 +298,7 @@ export function DocumentView({
 
   return (
     <article
-      ref={articleRef}
+      ref={attachArticle}
       className={`md${wide ? ' is-wide' : ''}`}
       style={style}
       onClick={handleContentClick}
