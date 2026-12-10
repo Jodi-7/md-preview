@@ -6,12 +6,18 @@ export interface Prefs {
   theme: Theme
   fontSize: FontSize
   width: ContentWidth
+  /**
+   * 桌面端左侧栏是否收起。
+   * 移动端（≤880px）的侧栏是抽屉，另由 App 的 sidebarOpen 控制，不读这一项。
+   */
+  sidebarCollapsed: boolean
 }
 
 export const DEFAULT_PREFS: Prefs = {
   theme: 'light',
   fontSize: 'md',
   width: 'narrow',
+  sidebarCollapsed: false,
 }
 
 function isTheme(value: unknown): value is Theme {
@@ -24,6 +30,10 @@ function isFontSize(value: unknown): value is FontSize {
 
 function isWidth(value: unknown): value is ContentWidth {
   return value === 'narrow' || value === 'wide'
+}
+
+function isBoolean(value: unknown): value is boolean {
+  return typeof value === 'boolean'
 }
 
 export function loadPrefs(): Prefs {
@@ -39,6 +49,9 @@ export function loadPrefs(): Prefs {
       theme: isTheme(parsed.theme) ? parsed.theme : DEFAULT_PREFS.theme,
       fontSize: isFontSize(parsed.fontSize) ? parsed.fontSize : DEFAULT_PREFS.fontSize,
       width: isWidth(parsed.width) ? parsed.width : DEFAULT_PREFS.width,
+      sidebarCollapsed: isBoolean(parsed.sidebarCollapsed)
+        ? parsed.sidebarCollapsed
+        : DEFAULT_PREFS.sidebarCollapsed,
     }
   } catch {
     return DEFAULT_PREFS

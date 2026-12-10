@@ -42,7 +42,9 @@ import {
 } from './lib/assets'
 import { scrollPreviewToLine } from './lib/scrollSync'
 import { useScrollSync } from './lib/useScrollSync'
+import { useMediaQuery } from './lib/useMediaQuery'
 import { FileTree, type SearchMode } from './components/FileTree'
+import { Icon } from './components/Icon'
 import { Outline } from './components/Outline'
 import { Toolbar } from './components/Toolbar'
 import { TabBar } from './components/TabBar'
@@ -58,6 +60,8 @@ type SidebarTab = 'files' | 'outline'
 
 const FONT_SCALE: Record<FontSize, number> = { sm: 0.92, md: 1, lg: 1.13 }
 const WATCH_INTERVAL = 900
+/** 与 app.css 的侧栏断点保持一致：窄屏是抽屉，宽屏是可收起的固定栏 */
+const NARROW_QUERY = '(max-width: 880px)'
 /** 粘贴图片的大小上限：超过这个体积写盘和预览都会明显变卡 */
 const MAX_PASTE_IMAGE_BYTES = 20 * 1024 * 1024
 
@@ -101,6 +105,12 @@ export default function App() {
     null,
   )
 
+  /** 窄屏（≤880px）侧栏是抽屉，宽屏是可收起的固定栏，两套状态分开存 */
+  const narrow = useMediaQuery(NARROW_QUERY)
+  const sidebarCollapsed = prefs.sidebarCollapsed
+  /** 侧栏此刻是否真的可见：桌面端看收起状态，移动端看抽屉是否拉开 */
+  const sidebarExpanded = narrow ? sidebarOpen : !sidebarCollapsed
+
   const contentRef = useRef<HTMLDivElement>(null)
   /** 正文根节点：查找条需要它建文本索引 */
   const articleRef = useRef<HTMLElement | null>(null)
@@ -133,6 +143,8 @@ export default function App() {
   const editTimers = useRef(new Map<string, number>())
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
+  /** 工具栏上的侧栏开关：收起后焦点落到这里，不至于丢给 body */
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     tabsRef.current = tabs
@@ -994,6 +1006,23 @@ export default function App() {
     setPrefs((prev) => ({ ...prev, ...patch }))
   }, [])
 
+  /**
+   * 收起 / 展开左侧栏。
+   * 窄屏侧栏是抽屉，只改会话内的 sidebarOpen；宽屏写进偏好，下次打开仍保持收起。
+   */
+  const toggleSidebar = useCallback(() => {
+    if (narrow) {
+      setSidebarOpen((open) => !open)
+      return
+    }
+    // 焦点原本在侧栏里（点箭头或 Tab 过来）时，收起后要落到工具栏按钮，
+    // 否则 inert 会让焦点掉到 body；在编辑区按 Ctrl+B 则保持焦点不动。
+    const focused = document.activeElement
+    const fromSidebar = focused instanceof HTMLElement && Boolean(focused.closest('.sidebar'))
+    setPrefs((prev) => ({ ...prev, sidebarCollapsed: !prev.sidebarCollapsed }))
+    if (fromSidebar) sidebarToggleRef.current?.focus()
+  }, [narrow])
+
   const openDemo = useCallback(() => {
     adoptLibrary(libraryFromFiles([], 'demo'))
   }, [adoptLibrary])
@@ -1109,18 +1138,27 @@ export default function App() {
     }
   }, [handleDropped])
 
-  // 全局快捷键：Ctrl/⌘ + S 保存
+  // 全局快捷键：Ctrl/⌘ + S 保存，Ctrl/⌘ + B 收起/展开侧栏
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      if (!(event.ctrlKey || event.metaKey)) return
+      const key = event.key.toLowerCase()
+      if (key === 's') {
         event.preventDefault()
         if (imageViewer) return
         void saveActive()
+        return
+      }
+      // Ctrl+Shift+B 留给浏览器/系统，别在这里抢
+      if (key === 'b' && !event.shiftKey && !event.altKey) {
+        event.preventDefault()
+        if (imageViewer) return
+        toggleSidebar()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [imageViewer, saveActive])
+  }, [imageViewer, saveActive, toggleSidebar])
 
   const dirty = activeTab ? activeTab.text !== activeTab.savedText : false
   const meta = useMemo(() => {
@@ -1188,11 +1226,12 @@ export default function App() {
   )
 
   return (
-    <div className="app">
+    <div className={`app${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`}>
       <aside
         className={`sidebar${sidebarOpen ? ' is-open' : ''}`}
         aria-label="侧栏"
-        inert={imageViewer ? true : undefined}
+        // 侧栏滑出视野后必须 inert，否则 Tab 还能走进看不见的控件
+        inert={imageViewer || !sidebarExpanded ? true : undefined}
       >
         <div className="side-brand">
           <span className="brand-mark" aria-hidden="true">
@@ -1202,6 +1241,15 @@ export default function App() {
             <strong>Markdown 预览器</strong>
             <span>{library ? `${library.rootName} · 仅 Markdown` : '还没有打开文档'}</span>
           </div>
+          <button
+            type="button"
+            className="icon-btn side-collapse"
+            onClick={toggleSidebar}
+            aria-label="收起侧栏"
+            title="收起侧栏（Ctrl / ⌘ + B）"
+          >
+            <Icon name="chevronLeft" />
+          </button>
           <button
             type="button"
             className="icon-btn side-close"
@@ -1286,6 +1334,18 @@ export default function App() {
         </div>
       </aside>
 
+      {/* 侧栏中缝上的把手：放在 aside 外面，收起后仍能点到它恢复 */}
+      <button
+        type="button"
+        className="sidebar-handle"
+        onClick={toggleSidebar}
+        aria-label={sidebarExpanded ? '收起侧栏' : '展开侧栏'}
+        aria-expanded={sidebarExpanded}
+        title={`${sidebarExpanded ? '收起' : '展开'}侧栏（Ctrl / ⌘ + B）`}
+      >
+        <Icon name={sidebarExpanded ? 'chevronLeft' : 'chevronRight'} size={14} />
+      </button>
+
       <main className="main" inert={imageViewer ? true : undefined}>
         <Toolbar
           title={activeTab?.name ?? 'Markdown 预览器'}
@@ -1299,13 +1359,15 @@ export default function App() {
           canSave={Boolean(activeTab?.write)}
           findOpen={findOpen}
           canFind={Boolean(activeTab)}
+          sidebarExpanded={sidebarExpanded}
+          toggleRef={sidebarToggleRef}
           onFind={() => setFindOpen((open) => !open)}
           onTheme={(next) => updatePrefs({ theme: next })}
           onFontSize={(next) => updatePrefs({ fontSize: next })}
           onWidth={(next) => updatePrefs({ width: next })}
           onView={setView}
           onSave={() => void saveActive()}
-          onToggleSidebar={() => setSidebarOpen((open) => !open)}
+          onToggleSidebar={toggleSidebar}
         />
 
         <TabBar

@@ -9,6 +9,8 @@ const PATHS: Record<string, string> = {
   text: 'M3 3.5h10 M8 3.5v9 M6 12.5h4',
   width: 'M2 4v8 M14 4v8 M5 8h6 M9.5 6l2 2-2 2 M6.5 6l-2 2 2 2',
   chevron: 'M6 4l4 4-4 4',
+  chevronLeft: 'M10 4L6 8l4 4',
+  chevronRight: 'M6 4l4 4-4 4',
   close: 'M4 4l8 8 M12 4l-8 8',
   menu: 'M2.5 4.5h11 M2.5 8h11 M2.5 11.5h11',
   copy: 'M5.5 5.5h7v8h-7z M3.5 10.5v-8h7',

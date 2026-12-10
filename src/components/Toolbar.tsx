@@ -1,5 +1,6 @@
 import { Icon } from './Icon'
 import type { ContentWidth, FontSize, Theme, ViewMode } from '../types'
+import type { RefObject } from 'react'
 
 interface Props {
   title: string
@@ -13,6 +14,10 @@ interface Props {
   canSave: boolean
   findOpen: boolean
   canFind: boolean
+  /** 侧栏当前是否展开：桌面端看收起状态，移动端看抽屉 */
+  sidebarExpanded: boolean
+  /** 收起侧栏后焦点要有去处，交给这个按钮接住 */
+  toggleRef: RefObject<HTMLButtonElement | null>
   onFind(): void
   onTheme(theme: Theme): void
   onFontSize(size: FontSize): void
@@ -36,6 +41,8 @@ export function Toolbar({
   canSave,
   findOpen,
   canFind,
+  sidebarExpanded,
+  toggleRef,
   onFind,
   onTheme,
   onFontSize,
@@ -53,7 +60,15 @@ export function Toolbar({
 
   return (
     <header className="toolbar">
-      <button type="button" className="icon-btn toolbar-menu" onClick={onToggleSidebar} aria-label="切换侧栏">
+      <button
+        ref={toggleRef}
+        type="button"
+        className="icon-btn toolbar-menu"
+        onClick={onToggleSidebar}
+        aria-label={sidebarExpanded ? '收起侧栏' : '展开侧栏'}
+        aria-expanded={sidebarExpanded}
+        title={`${sidebarExpanded ? '收起' : '展开'}侧栏（Ctrl / ⌘ + B）`}
+      >
         <Icon name="menu" />
       </button>
 
